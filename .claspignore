@@ -1,0 +1,7 @@
+# ไฟล์ที่ "ไม่" push ขึ้น Apps Script (push เฉพาะ .gs/.html/appsscript.json)
+**/**
+
+# อนุญาตเฉพาะไฟล์โค้ดจริง
+!*.gs
+!*.html
+!appsscript.json

@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Bootstrap 5 + Icons (CDN) -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+  <!-- สไตล์ของระบบ (Styles.html) -->
+  <?!= include('Styles'); ?>
+</head>
+<body>
+
+<!-- ============================ หน้า Login ============================ -->
+<div id="loginView" class="login-wrap d-none">
+  <div class="login-card shadow-lg">
+    <div class="text-center mb-4">
+      <div class="brand-badge mx-auto mb-3"><i class="bi bi-recycle"></i></div>
+      <h4 class="fw-bold mb-1" id="loginAppName">ธนาคารขยะ</h4>
+      <p class="text-muted small mb-0">Garbage Bank — สะสมแต้ม แลกเงิน</p>
+    </div>
+    <form id="loginForm" autocomplete="off">
+      <div class="mb-3">
+        <label class="form-label small fw-semibold">ชื่อผู้ใช้</label>
+        <div class="input-group">
+          <span class="input-group-text"><i class="bi bi-person"></i></span>
+          <input type="text" id="loginUsername" class="form-control" required>
+        </div>
+      </div>
+      <div class="mb-3">
+        <label class="form-label small fw-semibold">รหัสผ่าน</label>
+        <div class="input-group">
+          <span class="input-group-text"><i class="bi bi-lock"></i></span>
+          <input type="password" id="loginPassword" class="form-control" required>
+        </div>
+      </div>
+      <div id="loginError" class="alert alert-danger py-2 small d-none"></div>
+      <button type="submit" class="btn btn-success w-100 fw-semibold" id="loginBtn">
+        <i class="bi bi-box-arrow-in-right me-1"></i> เข้าสู่ระบบ
+      </button>
+    </form>
+    <p class="text-center text-muted small mt-3 mb-0">เริ่มต้น: admin / admin1234</p>
+  </div>
+</div>
+
+<!-- ============================ แอปหลัก (หลัง login) ============================ -->
+<div id="appView" class="d-none">
+  <!-- Navbar -->
+  <nav class="navbar navbar-expand-lg navbar-dark app-navbar sticky-top">
+    <div class="container-fluid">
+      <span class="navbar-brand fw-bold"><i class="bi bi-recycle me-1"></i> ธนาคารขยะ</span>
+      <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navMenu">
+        <span class="navbar-toggler-icon"></span>
+      </button>
+      <div class="collapse navbar-collapse" id="navMenu">
+        <ul class="navbar-nav me-auto mb-2 mb-lg-0" id="navLinks"><!-- เติมด้วย JS ตาม role --></ul>
+        <div class="d-flex align-items-center text-white gap-2">
+          <div class="dropdown">
+            <button class="btn btn-sm btn-outline-light dropdown-toggle" data-bs-toggle="dropdown">
+              <i class="bi bi-person-circle me-1"></i><span id="navUserName"></span>
+              <span class="badge bg-light text-dark ms-1" id="navUserRole"></span>
+            </button>
+            <ul class="dropdown-menu dropdown-menu-end shadow">
+              <li><button class="dropdown-item" onclick="App.openPasswordModal()"><i class="bi bi-key me-2"></i>เปลี่ยนรหัสผ่าน</button></li>
+              <li><hr class="dropdown-divider"></li>
+              <li><button class="dropdown-item text-danger" onclick="App.logout()"><i class="bi bi-box-arrow-right me-2"></i>ออกจากระบบ</button></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </nav>
+
+  <div class="container-fluid py-4" style="max-width:1200px;">
+    <div id="toastZone"></div>
+
+    <!-- ---------- Dashboard ---------- -->
+    <section data-view="dashboard" class="view d-none">
+      <h5 class="section-title"><i class="bi bi-speedometer2 me-2"></i>ภาพรวมระบบ</h5>
+      <div class="row g-3" id="statCards"></div>
+      <div class="row g-3 mt-1">
+        <div class="col-lg-6">
+          <div class="card card-soft h-100">
+            <div class="card-body">
+              <h6 class="fw-bold mb-3"><i class="bi bi-trophy me-1 text-warning"></i>ขยะรับเข้ามากที่สุด</h6>
+              <div id="topCategories"></div>
+            </div>
+          </div>
+        </div>
+        <div class="col-lg-6">
+          <div class="card card-soft h-100">
+            <div class="card-body">
+              <h6 class="fw-bold mb-3"><i class="bi bi-clock-history me-1 text-primary"></i>ธุรกรรมล่าสุด</h6>
+              <div id="recentTx" class="recent-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- รายงาน & กราฟ ---------- -->
+    <section data-view="reports" class="view d-none">
+      <h5 class="section-title"><i class="bi bi-bar-chart-line me-2"></i>รายงาน &amp; สถิติ</h5>
+      <!-- ตัวกรองช่วงวันที่ + ปุ่ม export -->
+      <div class="card card-soft mb-3"><div class="card-body">
+        <div class="row g-2 align-items-end">
+          <div class="col-6 col-md-3">
+            <label class="form-label small mb-1">ตั้งแต่วันที่</label>
+            <input type="date" id="rpFrom" class="form-control form-control-sm">
+          </div>
+          <div class="col-6 col-md-3">
+            <label class="form-label small mb-1">ถึงวันที่</label>
+            <input type="date" id="rpTo" class="form-control form-control-sm">
+          </div>
+          <div class="col-12 col-md-6 d-flex flex-wrap gap-2">
+            <button class="btn btn-success btn-sm" onclick="App.loadReports()"><i class="bi bi-funnel me-1"></i>ดูรายงาน</button>
+            <button class="btn btn-outline-secondary btn-sm" onclick="App.reportQuick(7)">7 วัน</button>
+            <button class="btn btn-outline-secondary btn-sm" onclick="App.reportQuick(30)">30 วัน</button>
+            <button class="btn btn-outline-secondary btn-sm" onclick="App.reportQuick(0)">ทั้งหมด</button>
+            <div class="vr d-none d-md-block"></div>
+            <button class="btn btn-outline-primary btn-sm" onclick="App.exportCsv('deposits')"><i class="bi bi-filetype-csv me-1"></i>ฝาก</button>
+            <button class="btn btn-outline-primary btn-sm" onclick="App.exportCsv('withdrawals')"><i class="bi bi-filetype-csv me-1"></i>ถอน</button>
+          </div>
+        </div>
+      </div></div>
+      <!-- สรุปยอดในช่วง -->
+      <div class="row g-3 mb-1" id="rpSummary"></div>
+      <div class="row g-3 mt-1">
+        <div class="col-lg-7"><div class="card card-soft h-100"><div class="card-body">
+          <h6 class="fw-bold mb-3"><i class="bi bi-graph-up me-1 text-success"></i>แนวโน้มรับฝากรายวัน</h6>
+          <canvas id="rpDailyChart" height="140"></canvas>
+        </div></div></div>
+        <div class="col-lg-5"><div class="card card-soft h-100"><div class="card-body">
+          <h6 class="fw-bold mb-3"><i class="bi bi-pie-chart me-1 text-primary"></i>สัดส่วนตามประเภทขยะ</h6>
+          <canvas id="rpCatChart" height="180"></canvas>
+        </div></div></div>
+      </div>
+    </section>
+
+    <!-- ---------- รับฝากขยะ ---------- -->
+    <section data-view="deposit" class="view d-none">
+      <h5 class="section-title"><i class="bi bi-box-arrow-in-down me-2"></i>รับฝากขยะ</h5>
+      <div class="row g-3">
+        <!-- เลือกสมาชิก + เพิ่มรายการ -->
+        <div class="col-lg-5">
+          <div class="card card-soft mb-3">
+            <div class="card-body">
+              <h6 class="fw-bold mb-2">1. เลือกสมาชิก</h6>
+              <div class="input-group mb-2">
+                <span class="input-group-text"><i class="bi bi-upc-scan"></i></span>
+                <input type="text" id="depMemberCode" class="form-control" placeholder="รหัสสมาชิก เช่น M0001">
+                <button class="btn btn-outline-success" onclick="App.depLoadMember()"><i class="bi bi-search"></i></button>
+                <button class="btn btn-outline-secondary" onclick="App.openScanner('depMemberCode', App.depLoadMember)" title="สแกน QR/Barcode"><i class="bi bi-qr-code-scan"></i></button>
+              </div>
+              <div id="depMemberCard" class="member-chip d-none"></div>
+            </div>
+          </div>
+          <div class="card card-soft">
+            <div class="card-body">
+              <h6 class="fw-bold mb-2">2. เพิ่มรายการขยะ</h6>
+              <div class="mb-2">
+                <label class="form-label small">ประเภทขยะ</label>
+                <select id="depCategory" class="form-select"></select>
+              </div>
+              <div class="mb-2">
+                <label class="form-label small">น้ำหนัก (กก.)</label>
+                <input type="number" id="depWeight" class="form-control" min="0" step="0.01" placeholder="0.00">
+              </div>
+              <button class="btn btn-success w-100" onclick="App.depAddItem()"><i class="bi bi-plus-lg me-1"></i>เพิ่มลงรายการ</button>
+            </div>
+          </div>
+        </div>
+        <!-- ตะกร้า -->
+        <div class="col-lg-7">
+          <div class="card card-soft">
+            <div class="card-body">
+              <h6 class="fw-bold mb-2">3. รายการที่จะฝาก</h6>
+              <div class="table-responsive">
+                <table class="table table-sm align-middle mb-2">
+                  <thead><tr><th>ประเภท</th><th class="text-end">น้ำหนัก</th><th class="text-end">เงิน</th><th class="text-end">แต้ม</th><th></th></tr></thead>
+                  <tbody id="depCartBody"><tr><td colspan="5" class="text-center text-muted py-3">ยังไม่มีรายการ</td></tr></tbody>
+                  <tfoot>
+                    <tr class="fw-bold border-top">
+                      <td>รวม</td>
+                      <td class="text-end" id="depSumWeight">0</td>
+                      <td class="text-end text-success" id="depSumAmount">0</td>
+                      <td class="text-end text-primary" id="depSumPoints">0</td>
+                      <td></td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+              <textarea id="depNote" class="form-control mb-2" rows="1" placeholder="หมายเหตุ (ถ้ามี)"></textarea>
+              <button class="btn btn-primary w-100 fw-semibold" id="depSaveBtn" onclick="App.depSave()" disabled>
+                <i class="bi bi-check2-circle me-1"></i>บันทึกการฝาก
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- ถอน / แลก ---------- -->
+    <section data-view="withdraw" class="view d-none">
+      <h5 class="section-title"><i class="bi bi-cash-coin me-2"></i>ถอนเงิน / แลกของรางวัล</h5>
+      <div class="row g-3">
+        <div class="col-lg-5">
+          <div class="card card-soft">
+            <div class="card-body">
+              <h6 class="fw-bold mb-2">เลือกสมาชิก</h6>
+              <div class="input-group mb-2">
+                <span class="input-group-text"><i class="bi bi-upc-scan"></i></span>
+                <input type="text" id="wdMemberCode" class="form-control" placeholder="รหัสสมาชิก">
+                <button class="btn btn-outline-success" onclick="App.wdLoadMember()"><i class="bi bi-search"></i></button>
+                <button class="btn btn-outline-secondary" onclick="App.openScanner('wdMemberCode', App.wdLoadMember)"><i class="bi bi-qr-code-scan"></i></button>
+              </div>
+              <div id="wdMemberCard" class="member-chip d-none"></div>
+            </div>
+          </div>
+        </div>
+        <div class="col-lg-7">
+          <div class="card card-soft">
+            <div class="card-body">
+              <ul class="nav nav-pills mb-3" role="tablist">
+                <li class="nav-item"><button class="nav-link active" data-bs-toggle="pill" data-bs-target="#wdCashPane">ถอนเงินสด</button></li>
+                <li class="nav-item"><button class="nav-link" data-bs-toggle="pill" data-bs-target="#wdRewardPane">แลกของรางวัล</button></li>
+              </ul>
+              <div class="tab-content">
+                <div class="tab-pane fade show active" id="wdCashPane">
+                  <label class="form-label small">จำนวนเงินที่ถอน (บาท)</label>
+                  <input type="number" id="wdAmount" class="form-control mb-2" min="0" step="0.01">
+                  <input type="text" id="wdCashNote" class="form-control mb-2" placeholder="หมายเหตุ">
+                  <button class="btn btn-primary w-100" onclick="App.wdCash()"><i class="bi bi-cash me-1"></i>ยืนยันถอนเงิน</button>
+                </div>
+                <div class="tab-pane fade" id="wdRewardPane">
+                  <label class="form-label small">ของรางวัล</label>
+                  <select id="wdReward" class="form-select mb-2"></select>
+                  <label class="form-label small">จำนวน</label>
+                  <input type="number" id="wdQty" class="form-control mb-2" min="1" step="1" value="1">
+                  <button class="btn btn-primary w-100" onclick="App.wdRedeem()"><i class="bi bi-gift me-1"></i>ยืนยันแลกของ</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- สมาชิก ---------- -->
+    <section data-view="members" class="view d-none">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h5 class="section-title mb-0"><i class="bi bi-people me-2"></i>สมาชิก</h5>
+        <button class="btn btn-success btn-sm" onclick="App.openMemberModal()"><i class="bi bi-person-plus me-1"></i>สมัครสมาชิก</button>
+      </div>
+      <div class="input-group mb-3" style="max-width:400px;">
+        <span class="input-group-text"><i class="bi bi-search"></i></span>
+        <input type="text" id="memberSearch" class="form-control" placeholder="ค้นหา ชื่อ/รหัส/ห้อง" oninput="App.loadMembers()">
+      </div>
+      <div class="card card-soft"><div class="card-body p-0">
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0">
+            <thead><tr><th>รหัส</th><th>ชื่อ-สกุล</th><th>ห้อง/แผนก</th><th class="text-end">ยอดเงิน</th><th class="text-end">แต้ม</th><th></th></tr></thead>
+            <tbody id="memberTableBody"></tbody>
+          </table>
+        </div>
+      </div></div>
+    </section>
+
+    <!-- ---------- Master Data: ประเภทขยะ ---------- -->
+    <section data-view="categories" class="view d-none">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h5 class="section-title mb-0"><i class="bi bi-tags me-2"></i>ประเภทขยะ & เรทราคา</h5>
+        <button class="btn btn-success btn-sm" onclick="App.openCategoryModal()"><i class="bi bi-plus-lg me-1"></i>เพิ่มประเภท</button>
+      </div>
+      <div class="card card-soft"><div class="card-body p-0">
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0">
+            <thead><tr><th>ชื่อประเภท</th><th class="text-end">บาท/กก.</th><th class="text-end">แต้ม/กก.</th><th class="text-center">สถานะ</th><th></th></tr></thead>
+            <tbody id="categoryTableBody"></tbody>
+          </table>
+        </div>
+      </div></div>
+    </section>
+
+    <!-- ---------- Master Data: ของรางวัล ---------- -->
+    <section data-view="rewards" class="view d-none">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h5 class="section-title mb-0"><i class="bi bi-gift me-2"></i>ของรางวัล</h5>
+        <button class="btn btn-success btn-sm" onclick="App.openRewardModal()"><i class="bi bi-plus-lg me-1"></i>เพิ่มของรางวัล</button>
+      </div>
+      <div class="card card-soft"><div class="card-body p-0">
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0">
+            <thead><tr><th>ชื่อ</th><th class="text-end">แต้ม</th><th class="text-end">เงิน</th><th class="text-end">คงเหลือ</th><th class="text-center">สถานะ</th><th></th></tr></thead>
+            <tbody id="rewardTableBody"></tbody>
+          </table>
+        </div>
+      </div></div>
+    </section>
+
+    <!-- ---------- ผู้ใช้ระบบ (ADMIN) ---------- -->
+    <section data-view="users" class="view d-none">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h5 class="section-title mb-0"><i class="bi bi-shield-lock me-2"></i>ผู้ใช้งานระบบ</h5>
+        <button class="btn btn-success btn-sm" onclick="App.openUserModal()"><i class="bi bi-plus-lg me-1"></i>เพิ่มผู้ใช้</button>
+      </div>
+      <div class="card card-soft"><div class="card-body p-0">
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0">
+            <thead><tr><th>ชื่อผู้ใช้</th><th>ชื่อ-สกุล</th><th class="text-center">สิทธิ์</th><th class="text-center">สถานะ</th><th></th></tr></thead>
+            <tbody id="userTableBody"></tbody>
+          </table>
+        </div>
+      </div></div>
+    </section>
+
+    <!-- ---------- หน้าสมาชิก (Member self-view) ---------- -->
+    <section data-view="myaccount" class="view d-none">
+      <h5 class="section-title"><i class="bi bi-wallet2 me-2"></i>บัญชีของฉัน</h5>
+      <div class="row g-3 mb-3">
+        <div class="col-md-6"><div class="card card-soft balance-card balance-money"><div class="card-body">
+          <div class="small text-uppercase">ยอดเงินสะสม</div>
+          <div class="display-6 fw-bold" id="myBalanceMoney">0</div><div class="small">บาท</div>
+        </div></div></div>
+        <div class="col-md-6"><div class="card card-soft balance-card balance-point"><div class="card-body">
+          <div class="small text-uppercase">แต้มสะสม</div>
+          <div class="display-6 fw-bold" id="myBalancePoint">0</div><div class="small">แต้ม</div>
+        </div></div></div>
+      </div>
+      <div class="text-center mb-3"><div id="myQrcode" class="d-inline-block p-2 bg-white rounded shadow-sm"></div>
+        <div class="small text-muted mt-1">รหัสสมาชิก: <span id="myMemberCode" class="fw-bold"></span></div>
+      </div>
+      <div class="card card-soft"><div class="card-body">
+        <h6 class="fw-bold mb-3"><i class="bi bi-list-ul me-1"></i>ประวัติการทำรายการ</h6>
+        <div id="myHistory" class="recent-list"></div>
+      </div></div>
+    </section>
+
+  </div>
+</div>
+
+<!-- ============================ Modals ============================ -->
+<!-- Member modal -->
+<div class="modal fade" id="memberModal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+  <div class="modal-header"><h6 class="modal-title fw-bold">สมัครสมาชิก</h6><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body">
+    <input type="hidden" id="mmMemberCode">
+    <div class="mb-2"><label class="form-label small">ชื่อ-นามสกุล *</label><input id="mmFullName" class="form-control"></div>
+    <div class="row g-2">
+      <div class="col-6 mb-2"><label class="form-label small">ห้อง/แผนก</label><input id="mmClassRoom" class="form-control"></div>
+      <div class="col-6 mb-2"><label class="form-label small">เบอร์โทร</label><input id="mmPhone" class="form-control"></div>
+    </div>
+    <div class="mb-2"><label class="form-label small">รหัสสมาชิก (เว้นว่าง=ออกอัตโนมัติ)</label><input id="mmCode" class="form-control" placeholder="auto"></div>
+    <hr><div class="small text-muted mb-2">บัญชีเข้าระบบของสมาชิก (ไม่บังคับ — เพื่อให้สมาชิกดูประวัติเองได้)</div>
+    <div class="row g-2">
+      <div class="col-6 mb-2"><label class="form-label small">username</label><input id="mmUsername" class="form-control"></div>
+      <div class="col-6 mb-2"><label class="form-label small">password</label><input id="mmPassword" type="text" class="form-control"></div>
+    </div>
+  </div>
+  <div class="modal-footer"><button class="btn btn-light" data-bs-dismiss="modal">ยกเลิก</button><button class="btn btn-success" onclick="App.saveMember()">บันทึก</button></div>
+</div></div></div>
+
+<!-- Category modal -->
+<div class="modal fade" id="categoryModal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+  <div class="modal-header"><h6 class="modal-title fw-bold">ประเภทขยะ</h6><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body">
+    <input type="hidden" id="cmId">
+    <div class="mb-2"><label class="form-label small">ชื่อประเภท *</label><input id="cmName" class="form-control"></div>
+    <div class="row g-2">
+      <div class="col-6 mb-2"><label class="form-label small">บาท/กก. *</label><input id="cmPrice" type="number" min="0" step="0.01" class="form-control"></div>
+      <div class="col-6 mb-2"><label class="form-label small">แต้ม/กก. *</label><input id="cmPoint" type="number" min="0" step="0.01" class="form-control"></div>
+    </div>
+  </div>
+  <div class="modal-footer"><button class="btn btn-light" data-bs-dismiss="modal">ยกเลิก</button><button class="btn btn-success" onclick="App.saveCategory()">บันทึก</button></div>
+</div></div></div>
+
+<!-- Reward modal -->
+<div class="modal fade" id="rewardModal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+  <div class="modal-header"><h6 class="modal-title fw-bold">ของรางวัล</h6><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body">
+    <input type="hidden" id="rmId">
+    <div class="mb-2"><label class="form-label small">ชื่อของรางวัล *</label><input id="rmName" class="form-control"></div>
+    <div class="row g-2">
+      <div class="col-4 mb-2"><label class="form-label small">ใช้แต้ม</label><input id="rmPoint" type="number" min="0" class="form-control" value="0"></div>
+      <div class="col-4 mb-2"><label class="form-label small">ใช้เงิน</label><input id="rmAmount" type="number" min="0" class="form-control" value="0"></div>
+      <div class="col-4 mb-2"><label class="form-label small">คงเหลือ(-1=ไม่จำกัด)</label><input id="rmStock" type="number" class="form-control" value="-1"></div>
+    </div>
+  </div>
+  <div class="modal-footer"><button class="btn btn-light" data-bs-dismiss="modal">ยกเลิก</button><button class="btn btn-success" onclick="App.saveReward()">บันทึก</button></div>
+</div></div></div>
+
+<!-- User modal -->
+<div class="modal fade" id="userModal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+  <div class="modal-header"><h6 class="modal-title fw-bold">ผู้ใช้งานระบบ</h6><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body">
+    <input type="hidden" id="umId">
+    <div class="mb-2"><label class="form-label small">ชื่อผู้ใช้ *</label><input id="umUsername" class="form-control"></div>
+    <div class="mb-2"><label class="form-label small">ชื่อ-นามสกุล *</label><input id="umFullName" class="form-control"></div>
+    <div class="row g-2">
+      <div class="col-6 mb-2"><label class="form-label small">สิทธิ์</label>
+        <select id="umRole" class="form-select"><option value="STAFF">STAFF (เจ้าหน้าที่)</option><option value="ADMIN">ADMIN (ผู้ดูแล)</option></select></div>
+      <div class="col-6 mb-2"><label class="form-label small">สถานะ</label>
+        <select id="umStatus" class="form-select"><option value="ACTIVE">ใช้งาน</option><option value="INACTIVE">ระงับ</option></select></div>
+    </div>
+    <div class="mb-2"><label class="form-label small">รหัสผ่าน <span id="umPwdHint" class="text-muted">(เว้นว่าง=ไม่เปลี่ยน)</span></label><input id="umPassword" type="text" class="form-control"></div>
+  </div>
+  <div class="modal-footer"><button class="btn btn-light" data-bs-dismiss="modal">ยกเลิก</button><button class="btn btn-success" onclick="App.saveUser()">บันทึก</button></div>
+</div></div></div>
+
+<!-- Slip modal (ใบเสร็จรับฝาก) -->
+<div class="modal fade" id="slipModal" tabindex="-1"><div class="modal-dialog modal-dialog-centered"><div class="modal-content">
+  <div class="modal-header py-2"><h6 class="modal-title fw-bold"><i class="bi bi-receipt me-1"></i>ใบรับฝากขยะ</h6><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body">
+    <div id="slipArea" class="slip"><!-- เติมด้วย JS --></div>
+  </div>
+  <div class="modal-footer py-2">
+    <button class="btn btn-light" data-bs-dismiss="modal">ปิด</button>
+    <button class="btn btn-success" onclick="App.printSlip()"><i class="bi bi-printer me-1"></i>พิมพ์สลิป</button>
+  </div>
+</div></div></div>
+
+<!-- Change password modal -->
+<div class="modal fade" id="passwordModal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+  <div class="modal-header"><h6 class="modal-title fw-bold"><i class="bi bi-key me-1"></i>เปลี่ยนรหัสผ่าน</h6><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body">
+    <div class="mb-2"><label class="form-label small">รหัสผ่านเดิม *</label><input id="pwOld" type="password" class="form-control"></div>
+    <div class="mb-2"><label class="form-label small">รหัสผ่านใหม่ * <span class="text-muted">(อย่างน้อย 6 ตัว)</span></label><input id="pwNew" type="password" class="form-control"></div>
+    <div class="mb-2"><label class="form-label small">ยืนยันรหัสผ่านใหม่ *</label><input id="pwConfirm" type="password" class="form-control"></div>
+    <div id="pwError" class="alert alert-danger py-2 small d-none mb-0"></div>
+  </div>
+  <div class="modal-footer"><button class="btn btn-light" data-bs-dismiss="modal">ยกเลิก</button><button class="btn btn-success" onclick="App.savePassword()">บันทึก</button></div>
+</div></div></div>
+
+<!-- Price history modal -->
+<div class="modal fade" id="priceHistoryModal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+  <div class="modal-header"><h6 class="modal-title fw-bold"><i class="bi bi-clock-history me-1"></i>ประวัติราคา — <span id="phCatName"></span></h6><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body">
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <thead><tr><th>วันที่ปรับ</th><th class="text-end">บาท/กก.</th><th class="text-end">แต้ม/กก.</th><th>ผู้ปรับ</th></tr></thead>
+        <tbody id="phTableBody"></tbody>
+      </table>
+    </div>
+  </div>
+</div></div></div>
+
+<!-- Scanner modal -->
+<div class="modal fade" id="scannerModal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+  <div class="modal-header"><h6 class="modal-title fw-bold"><i class="bi bi-qr-code-scan me-1"></i>สแกน QR / Barcode</h6><button class="btn-close" data-bs-dismiss="modal" onclick="App.closeScanner()"></button></div>
+  <div class="modal-body"><div id="scannerBox" style="width:100%"></div></div>
+</div></div></div>
+
+<!-- Loading overlay -->
+<div id="loadingOverlay" class="loading-overlay d-none"><div class="spinner-border text-success"></div></div>
+
+<!-- Libs: Bootstrap, QRCode, html5-qrcode -->
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<!-- ตรรกะฝั่ง client -->
+<?!= include('JavaScript'); ?>
+</body>
+</html>

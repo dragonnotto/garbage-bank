@@ -1,0 +1,14 @@
+# ไฟล์สำรอง/ชั่วคราว
+*.bak
+*.tmp
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+*.log
+
+# clasp credential (อยู่ที่ ~/.clasprc.json อยู่แล้ว แต่กันเผื่อก๊อปมาวาง)
+.clasprc.json
+
+# หมายเหตุ: .clasp.json (scriptId) เก็บไว้ใน repo เพื่อความสะดวก
+# ถ้าจะแชร์ repo สาธารณะ ค่อยย้ายไป ignore

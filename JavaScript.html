@@ -1,0 +1,799 @@
+<script>
+/* ============================================================================
+ *  JavaScript.html — ตรรกะฝั่ง client (SPA)
+ *  - เรียก backend ผ่าน google.script.run (ห่อด้วย Promise = api())
+ *  - เก็บ token ใน localStorage แนบทุก request
+ *  - สลับหน้าตาม role · Deposit cart คำนวณ real-time · สแกน QR/Barcode
+ * ========================================================================== */
+
+var App = (function () {
+  'use strict';
+
+  // ----- state -----
+  var token = localStorage.getItem('gb_token') || '';
+  var me = null;                 // ข้อมูลผู้ใช้ปัจจุบัน
+  var categories = [];           // cache ประเภทขยะ (active)
+  var rewards = [];              // cache ของรางวัล (active)
+  var depCart = [];              // ตะกร้ารับฝาก [{categoryId,name,weight,pricePerKg,pointPerKg,amount,points}]
+  var depMember = null;          // สมาชิกที่เลือกในหน้าฝาก
+  var wdMember = null;           // สมาชิกที่เลือกในหน้าถอน
+  var html5Qr = null;            // instance ตัวสแกน
+  var rpCharts = {};             // instance Chart.js ของหน้ารายงาน (ไว้ destroy ก่อนวาดใหม่)
+  var lastSlip = null;           // ข้อมูลสลิปล่าสุด (ไว้พิมพ์ซ้ำ)
+
+  // เมนูตาม role: key view -> {label, icon, roles}
+  var MENU = [
+    { view: 'dashboard',  label: 'ภาพรวม',     icon: 'speedometer2',     roles: ['ADMIN','STAFF'] },
+    { view: 'reports',    label: 'รายงาน',     icon: 'bar-chart-line',   roles: ['ADMIN','STAFF'] },
+    { view: 'deposit',    label: 'รับฝากขยะ',  icon: 'box-arrow-in-down',roles: ['ADMIN','STAFF'] },
+    { view: 'withdraw',   label: 'ถอน/แลก',    icon: 'cash-coin',        roles: ['ADMIN','STAFF'] },
+    { view: 'members',    label: 'สมาชิก',      icon: 'people',           roles: ['ADMIN','STAFF'] },
+    { view: 'categories', label: 'ประเภทขยะ',  icon: 'tags',             roles: ['ADMIN'] },
+    { view: 'rewards',    label: 'ของรางวัล',  icon: 'gift',             roles: ['ADMIN'] },
+    { view: 'users',      label: 'ผู้ใช้ระบบ', icon: 'shield-lock',      roles: ['ADMIN'] },
+    { view: 'myaccount',  label: 'บัญชีของฉัน',icon: 'wallet2',          roles: ['MEMBER'] }
+  ];
+
+  /* -------------------------------------------------------------------------
+   *  Helper
+   * ---------------------------------------------------------------------- */
+
+  /** api — ห่อ google.script.run เป็น Promise; แนบ token อัตโนมัติให้ฟังก์ชันที่ต้องใช้ */
+  function api(fnName, args, opts) {
+    opts = opts || {};
+    if (!opts.silent) loading(true);
+    return new Promise(function (resolve, reject) {
+      var runner = google.script.run
+        .withSuccessHandler(function (r) { loading(false); resolve(r); })
+        .withFailureHandler(function (e) { loading(false); reject(e); });
+      runner[fnName].apply(runner, args || []);
+    });
+  }
+
+  function loading(on) { document.getElementById('loadingOverlay').classList.toggle('d-none', !on); }
+
+  function toast(msg, type) {
+    type = type || 'success';
+    var id = 't' + Date.now();
+    var html =
+      '<div id="' + id + '" class="toast align-items-center text-white bg-' + type + ' border-0 show mb-2" role="alert">' +
+        '<div class="d-flex"><div class="toast-body">' + esc(msg) + '</div>' +
+        '<button class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button></div></div>';
+    document.getElementById('toastZone').insertAdjacentHTML('beforeend', html);
+    setTimeout(function () { var el = document.getElementById(id); if (el) el.remove(); }, 4000);
+  }
+  function err(e) { toast((e && e.message) ? e.message : String(e), 'danger'); }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c];
+    });
+  }
+  /** num — จัดรูปตัวเลขมี comma + ทศนิยมเท่าที่จำเป็น */
+  function num(n) {
+    n = Number(n) || 0;
+    return n.toLocaleString('th-TH', { maximumFractionDigits: 2 });
+  }
+  function $(id) { return document.getElementById(id); }
+
+  /* -------------------------------------------------------------------------
+   *  เริ่มต้น / Auth
+   * ---------------------------------------------------------------------- */
+
+  function init() {
+    document.getElementById('loginForm').addEventListener('submit', onLogin);
+    // คำนวณตะกร้า real-time เมื่อพิมพ์น้ำหนัก (preview ก่อนกดเพิ่ม)
+    if (token) {
+      // มี token เดิม — ลองดึงข้อมูลผู้ใช้
+      api('me', [token], { silent: true }).then(function (u) { me = u; enterApp(); })
+        .catch(function () { showLogin(); });
+    } else {
+      showLogin();
+    }
+  }
+
+  function showLogin() {
+    $('appView').classList.add('d-none');
+    $('loginView').classList.remove('d-none');
+  }
+
+  function onLogin(e) {
+    e.preventDefault();
+    $('loginError').classList.add('d-none');
+    api('login', [$('loginUsername').value, $('loginPassword').value])
+      .then(function (res) {
+        token = res.token; me = res.user;
+        localStorage.setItem('gb_token', token);
+        enterApp();
+      })
+      .catch(function (e) {
+        $('loginError').textContent = (e && e.message) || 'เข้าสู่ระบบไม่สำเร็จ';
+        $('loginError').classList.remove('d-none');
+      });
+  }
+
+  function logout() {
+    api('logout', [token], { silent: true });
+    localStorage.removeItem('gb_token');
+    token = ''; me = null;
+    location.reload();
+  }
+
+  /** enterApp — หลัง login: สร้างเมนูตาม role + เปิดหน้าแรกที่เหมาะกับ role */
+  function enterApp() {
+    $('loginView').classList.add('d-none');
+    $('appView').classList.remove('d-none');
+    $('navUserName').textContent = me.fullName || me.username;
+    $('navUserRole').textContent = me.role;
+
+    // สร้างเมนู
+    var nav = $('navLinks'); nav.innerHTML = '';
+    MENU.filter(function (m) { return m.roles.indexOf(me.role) !== -1; }).forEach(function (m) {
+      nav.insertAdjacentHTML('beforeend',
+        '<li class="nav-item"><a class="nav-link" href="#" data-nav="' + m.view + '">' +
+        '<i class="bi bi-' + m.icon + ' me-1"></i>' + m.label + '</a></li>');
+    });
+    nav.querySelectorAll('[data-nav]').forEach(function (a) {
+      a.addEventListener('click', function (e) { e.preventDefault(); show(a.getAttribute('data-nav')); });
+    });
+
+    // หน้าแรกตาม role
+    show(me.role === 'MEMBER' ? 'myaccount' : 'dashboard');
+  }
+
+  /** show — สลับ section + โหลดข้อมูลของหน้านั้น */
+  function show(view) {
+    document.querySelectorAll('.view').forEach(function (s) { s.classList.add('d-none'); });
+    var sec = document.querySelector('[data-view="' + view + '"]');
+    if (sec) sec.classList.remove('d-none');
+    document.querySelectorAll('[data-nav]').forEach(function (a) {
+      a.classList.toggle('active', a.getAttribute('data-nav') === view);
+    });
+    // ปิดเมนู mobile
+    var nc = document.getElementById('navMenu');
+    if (nc.classList.contains('show')) new bootstrap.Collapse(nc).hide();
+
+    if (view === 'dashboard') loadDashboard();
+    else if (view === 'reports') initReports();
+    else if (view === 'deposit') initDeposit();
+    else if (view === 'withdraw') initWithdraw();
+    else if (view === 'members') loadMembers();
+    else if (view === 'categories') loadCategories();
+    else if (view === 'rewards') loadRewards();
+    else if (view === 'users') loadUsers();
+    else if (view === 'myaccount') loadMyAccount();
+  }
+
+  /* -------------------------------------------------------------------------
+   *  Dashboard
+   * ---------------------------------------------------------------------- */
+  function loadDashboard() {
+    api('dashboardStats', [token]).then(function (s) {
+      var cards = [
+        { c:'sc-green',  ic:'recycle',       num: num(s.totalWeight)+' กก.',     label:'ขยะรีไซเคิลรวม' },
+        { c:'sc-blue',   ic:'cash-stack',    num: num(s.totalDepositAmount)+' ฿', label:'มูลค่าขยะรับเข้า' },
+        { c:'sc-orange', ic:'wallet2',       num: num(s.outstandingAmount)+' ฿', label:'ยอดเงินคงค้างสมาชิก' },
+        { c:'sc-purple', ic:'star',          num: num(s.outstandingPoints),      label:'แต้มคงเหลือรวม' },
+        { c:'sc-teal',   ic:'people',        num: num(s.memberCount),            label:'สมาชิกทั้งหมด' },
+        { c:'sc-pink',   ic:'arrow-left-right', num: num(s.depositCount + s.withdrawCount), label:'ธุรกรรมทั้งหมด' }
+      ];
+      $('statCards').innerHTML = cards.map(function (c) {
+        return '<div class="col-6 col-lg-4"><div class="stat-card ' + c.c + '">' +
+          '<div class="d-flex justify-content-between align-items-start">' +
+          '<div><div class="stat-num">' + c.num + '</div><div class="stat-label">' + c.label + '</div></div>' +
+          '<i class="bi bi-' + c.ic + '"></i></div></div></div>';
+      }).join('');
+
+      // ขยะยอดนิยม
+      var maxW = s.topCategories.length ? s.topCategories[0].weight || 1 : 1;
+      $('topCategories').innerHTML = s.topCategories.length ? s.topCategories.map(function (t) {
+        var pct = Math.round((t.weight / maxW) * 100);
+        return '<div class="mb-2"><div class="d-flex justify-content-between small"><span>' + esc(t.name) +
+          '</span><span class="fw-bold">' + num(t.weight) + ' กก.</span></div>' +
+          '<div class="progress" style="height:8px"><div class="progress-bar bg-success" style="width:' + pct + '%"></div></div></div>';
+      }).join('') : '<p class="text-muted small mb-0">ยังไม่มีข้อมูล</p>';
+
+      // ธุรกรรมล่าสุด
+      $('recentTx').innerHTML = renderTxList(s.recent);
+    }).catch(err);
+  }
+
+  function renderTxList(list) {
+    if (!list || !list.length) return '<p class="text-muted small mb-0">ยังไม่มีรายการ</p>';
+    return list.map(function (t) {
+      var isIn = (t.kind === 'DEPOSIT');
+      var sign = isIn ? '+' : '−';
+      return '<div class="tx-row"><div class="tx-ic ' + (isIn ? 'tx-in' : 'tx-out') + '">' +
+        '<i class="bi bi-' + (isIn ? 'box-arrow-in-down' : 'box-arrow-up') + '"></i></div>' +
+        '<div class="flex-grow-1"><div class="fw-semibold small">' + esc(t.memberName) + '</div>' +
+        '<div class="text-muted" style="font-size:.78rem">' + esc(t.detail) + ' · ' + fmtDate(t.createdAt) + '</div></div>' +
+        '<div class="text-end small"><div class="' + (isIn ? 'text-success' : 'text-danger') + ' fw-bold">' +
+        sign + num(t.amount) + ' ฿</div>' +
+        '<div class="text-muted" style="font-size:.75rem">' + sign + num(t.points) + ' แต้ม</div></div></div>';
+    }).join('');
+  }
+
+  function fmtDate(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d)) return iso;
+    return d.toLocaleString('th-TH', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' });
+  }
+  /** fmtDateFull — วันที่เต็มแบบไทย (สำหรับสลิป/รายงาน) */
+  function fmtDateFull(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d)) return iso;
+    return d.toLocaleString('th-TH', { day:'2-digit', month:'long', year:'numeric', hour:'2-digit', minute:'2-digit' });
+  }
+
+  /* -------------------------------------------------------------------------
+   *  รายงาน & กราฟ (Reports)
+   * ---------------------------------------------------------------------- */
+  function initReports() {
+    // ค่าเริ่มต้น: 30 วันล่าสุด
+    if (!$('rpFrom').value && !$('rpTo').value) {
+      reportQuick(30);
+    } else {
+      loadReports();
+    }
+  }
+
+  /** reportQuick — ตั้งช่วงวันที่ด่วน (n วันล่าสุด; n=0 = ทั้งหมด) แล้วโหลด */
+  function reportQuick(n) {
+    if (n > 0) {
+      var to = new Date();
+      var from = new Date(); from.setDate(from.getDate() - (n - 1));
+      $('rpTo').value = isoDate(to);
+      $('rpFrom').value = isoDate(from);
+    } else {
+      $('rpFrom').value = ''; $('rpTo').value = '';
+    }
+    loadReports();
+  }
+  function isoDate(d) {
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+  function loadReports() {
+    api('reportSummary', [token, $('rpFrom').value, $('rpTo').value]).then(function (r) {
+      var t = r.totals;
+      var cards = [
+        { c:'sc-green',  ic:'recycle',    num: num(t.weight)+' กก.',        label:'น้ำหนักรับฝาก' },
+        { c:'sc-blue',   ic:'cash-stack', num: num(t.depositAmount)+' ฿',   label:'มูลค่ารับฝาก' },
+        { c:'sc-orange', ic:'cash-coin',  num: num(t.withdrawCash)+' ฿',    label:'ถอนเงินสด' },
+        { c:'sc-teal',   ic:'receipt',    num: num(t.depositCount),         label:'บิลรับฝาก' }
+      ];
+      $('rpSummary').innerHTML = cards.map(function (c) {
+        return '<div class="col-6 col-lg-3"><div class="stat-card ' + c.c + '">' +
+          '<div class="d-flex justify-content-between align-items-start">' +
+          '<div><div class="stat-num">' + c.num + '</div><div class="stat-label">' + c.label + '</div></div>' +
+          '<i class="bi bi-' + c.ic + '"></i></div></div></div>';
+      }).join('');
+      renderDailyChart(r.daily);
+      renderCategoryChart(r.byCategory);
+    }).catch(err);
+  }
+
+  function renderDailyChart(daily) {
+    if (rpCharts.daily) { rpCharts.daily.destroy(); rpCharts.daily = null; }
+    var labels = daily.map(function (d) { return d.date.slice(5); }); // MM-DD
+    rpCharts.daily = new Chart($('rpDailyChart'), {
+      type: 'line',
+      data: {
+        labels: labels,
+        datasets: [
+          { label: 'มูลค่ารับฝาก (฿)', data: daily.map(function (d) { return d.depositAmount; }),
+            borderColor: '#2e9e5b', backgroundColor: 'rgba(46,158,91,.15)', fill: true, tension: .3, yAxisID: 'y' },
+          { label: 'ถอนเงินสด (฿)', data: daily.map(function (d) { return d.withdrawCash; }),
+            borderColor: '#f0973f', backgroundColor: 'rgba(240,151,63,.12)', fill: true, tension: .3, yAxisID: 'y' }
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { labels: { font: { family: 'Sarabun' } } } },
+        scales: { y: { beginAtZero: true } }
+      }
+    });
+  }
+
+  function renderCategoryChart(byCat) {
+    if (rpCharts.cat) { rpCharts.cat.destroy(); rpCharts.cat = null; }
+    var top = byCat.slice(0, 7);
+    var palette = ['#2e9e5b','#2f6fed','#f0973f','#8b5cf6','#14b8a6','#ec4899','#eab308'];
+    if (!top.length) {
+      // เคลียร์ canvas เมื่อไม่มีข้อมูล
+      var cv = $('rpCatChart'); cv.getContext('2d').clearRect(0, 0, cv.width, cv.height);
+      return;
+    }
+    rpCharts.cat = new Chart($('rpCatChart'), {
+      type: 'doughnut',
+      data: {
+        labels: top.map(function (c) { return c.name; }),
+        datasets: [{ data: top.map(function (c) { return c.weight; }),
+          backgroundColor: palette, borderWidth: 2, borderColor: '#fff' }]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { position: 'bottom', labels: { font: { family: 'Sarabun' }, boxWidth: 14 } } }
+      }
+    });
+  }
+
+  /** exportCsv — ดาวน์โหลดไฟล์ CSV ของธุรกรรม (ฝั่ง server สร้างเนื้อหา) */
+  function exportCsv(type) {
+    api('exportCsv', [token, type, $('rpFrom').value, $('rpTo').value]).then(function (res) {
+      var blob = new Blob([res.content], { type: 'text/csv;charset=utf-8;' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url; a.download = res.filename;
+      document.body.appendChild(a); a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      toast('ดาวน์โหลด ' + res.filename, 'success');
+    }).catch(err);
+  }
+
+  /* -------------------------------------------------------------------------
+   *  รับฝากขยะ (Deposit) — cart + real-time
+   * ---------------------------------------------------------------------- */
+  function initDeposit() {
+    depCart = []; depMember = null;
+    $('depMemberCode').value = ''; $('depWeight').value = ''; $('depNote').value = '';
+    $('depMemberCard').classList.add('d-none');
+    renderCart();
+    // โหลดประเภทขยะลง dropdown
+    api('listCategories', [token], { silent: true }).then(function (cs) {
+      categories = cs;
+      $('depCategory').innerHTML = cs.map(function (c) {
+        return '<option value="' + c.categoryId + '">' + esc(c.name) + ' (' + num(c.pricePerKg) + ' ฿/กก.)</option>';
+      }).join('');
+    }).catch(err);
+  }
+
+  function depLoadMember() {
+    var code = $('depMemberCode').value.trim();
+    if (!code) return;
+    api('getMember', [token, code]).then(function (m) {
+      depMember = m;
+      $('depMemberCard').classList.remove('d-none');
+      $('depMemberCard').innerHTML = memberChipHtml(m);
+      validateDepSave();
+    }).catch(function (e) { depMember = null; $('depMemberCard').classList.add('d-none'); validateDepSave(); err(e); });
+  }
+
+  function memberChipHtml(m) {
+    return '<div class="d-flex justify-content-between align-items-center">' +
+      '<div><div class="fw-bold">' + esc(m.fullName) + '</div>' +
+      '<div class="small text-muted">' + esc(m.memberCode) + (m.classRoom ? ' · ' + esc(m.classRoom) : '') + '</div></div>' +
+      '<div class="text-end small"><div class="bal text-success">' + num(m.balanceAmount) + ' ฿</div>' +
+      '<div class="bal text-primary">' + num(m.balancePoints) + ' แต้ม</div></div></div>';
+  }
+
+  function depAddItem() {
+    var cid = $('depCategory').value;
+    var weight = parseFloat($('depWeight').value);
+    var cat = categories.find(function (c) { return String(c.categoryId) === String(cid); });
+    if (!cat) { toast('กรุณาเลือกประเภทขยะ', 'warning'); return; }
+    // ป้องกันน้ำหนักติดลบ/ศูนย์ฝั่ง client (server ก็ตรวจซ้ำ)
+    if (!isFinite(weight) || weight <= 0) { toast('น้ำหนักต้องมากกว่า 0', 'warning'); return; }
+
+    depCart.push({
+      categoryId: cat.categoryId, name: cat.name, weight: weight,
+      pricePerKg: cat.pricePerKg, pointPerKg: cat.pointPerKg,
+      amount: Math.round(weight * cat.pricePerKg * 100) / 100,
+      points: Math.round(weight * cat.pointPerKg * 100) / 100
+    });
+    $('depWeight').value = '';
+    $('depWeight').focus();
+    renderCart();
+  }
+
+  function depRemoveItem(i) { depCart.splice(i, 1); renderCart(); }
+
+  /** renderCart — วาดตะกร้า + คำนวณยอดรวม real-time */
+  function renderCart() {
+    var body = $('depCartBody');
+    if (!depCart.length) {
+      body.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-3">ยังไม่มีรายการ</td></tr>';
+    } else {
+      body.innerHTML = depCart.map(function (it, i) {
+        return '<tr><td>' + esc(it.name) + '</td>' +
+          '<td class="text-end">' + num(it.weight) + ' กก.</td>' +
+          '<td class="text-end text-success">' + num(it.amount) + '</td>' +
+          '<td class="text-end text-primary">' + num(it.points) + '</td>' +
+          '<td class="text-end"><button class="btn btn-sm btn-link text-danger p-0" onclick="App.depRemoveItem(' + i + ')"><i class="bi bi-x-circle"></i></button></td></tr>';
+      }).join('');
+    }
+    var sw = 0, sa = 0, sp = 0;
+    depCart.forEach(function (it) { sw += it.weight; sa += it.amount; sp += it.points; });
+    $('depSumWeight').textContent = num(sw) + ' กก.';
+    $('depSumAmount').textContent = num(sa) + ' ฿';
+    $('depSumPoints').textContent = num(sp);
+    validateDepSave();
+  }
+
+  function validateDepSave() {
+    $('depSaveBtn').disabled = !(depMember && depCart.length > 0);
+  }
+
+  function depSave() {
+    if (!depMember || !depCart.length) return;
+    var payload = {
+      memberCode: depMember.memberCode,
+      items: depCart.map(function (it) { return { categoryId: it.categoryId, weight: it.weight }; }),
+      note: $('depNote').value
+    };
+    api('createDeposit', [token, payload]).then(function (r) {
+      toast('บันทึกการฝากสำเร็จ! +' + num(r.totalAmount) + ' ฿ / +' + num(r.totalPoints) + ' แต้ม', 'success');
+      showSlip(r);   // เปิดใบเสร็จให้พิมพ์ทันที
+      // รีเซ็ตตะกร้า + อัปเดตยอดสมาชิก
+      depCart = []; $('depNote').value = '';
+      depMember.balanceAmount = r.balanceAmount; depMember.balancePoints = r.balancePoints;
+      $('depMemberCard').innerHTML = memberChipHtml(depMember);
+      renderCart();
+    }).catch(err);
+  }
+
+  /* -------------------------------------------------------------------------
+   *  สลิป / ใบเสร็จรับฝาก
+   * ---------------------------------------------------------------------- */
+  /** showSlip — แสดงใบเสร็จรับฝากจากผลลัพธ์ createDeposit แล้วเปิด modal */
+  function showSlip(r) {
+    lastSlip = r;
+    var rows = (r.items || []).map(function (it) {
+      return '<tr><td>' + esc(it.categoryName || it.name) + '</td>' +
+        '<td class="text-end">' + num(it.weight) + '</td>' +
+        '<td class="text-end">' + num(it.amount) + '</td>' +
+        '<td class="text-end">' + num(it.points) + '</td></tr>';
+    }).join('');
+    $('slipArea').innerHTML =
+      '<div class="slip-head text-center">' +
+        '<div class="slip-logo"><i class="bi bi-recycle"></i></div>' +
+        '<div class="slip-title">ธนาคารขยะ</div>' +
+        '<div class="slip-sub">ใบรับฝากขยะรีไซเคิล</div>' +
+      '</div>' +
+      '<div class="slip-meta">' +
+        '<div><span>เลขที่บิล</span><b>' + esc(r.depositId) + '</b></div>' +
+        '<div><span>วันที่</span><b>' + fmtDateFull(r.createdAt) + '</b></div>' +
+        '<div><span>สมาชิก</span><b>' + esc(r.memberName) + ' (' + esc(r.memberCode) + ')' + (r.classRoom ? ' · ' + esc(r.classRoom) : '') + '</b></div>' +
+        '<div><span>เจ้าหน้าที่</span><b>' + esc(r.staffName || '-') + '</b></div>' +
+      '</div>' +
+      '<table class="slip-table"><thead><tr><th>ประเภท</th><th class="text-end">กก.</th><th class="text-end">บาท</th><th class="text-end">แต้ม</th></tr></thead>' +
+        '<tbody>' + rows + '</tbody>' +
+        '<tfoot><tr><td>รวม</td><td class="text-end">' + num(r.totalWeight) + '</td>' +
+          '<td class="text-end">' + num(r.totalAmount) + '</td><td class="text-end">' + num(r.totalPoints) + '</td></tr></tfoot>' +
+      '</table>' +
+      (r.note ? '<div class="slip-note">หมายเหตุ: ' + esc(r.note) + '</div>' : '') +
+      '<div class="slip-balance">' +
+        '<div><span>ยอดเงินคงเหลือ</span><b>' + num(r.balanceAmount) + ' บาท</b></div>' +
+        '<div><span>แต้มสะสมคงเหลือ</span><b>' + num(r.balancePoints) + ' แต้ม</b></div>' +
+      '</div>' +
+      '<div class="slip-foot text-center">ขอบคุณที่ร่วมรักษ์โลก ♻</div>';
+    new bootstrap.Modal('#slipModal').show();
+  }
+
+  /** printSlip — พิมพ์เฉพาะส่วนใบเสร็จ (ใช้ class print-mode + CSS @media print) */
+  function printSlip() {
+    document.body.classList.add('printing-slip');
+    window.print();
+    setTimeout(function () { document.body.classList.remove('printing-slip'); }, 200);
+  }
+
+  /* -------------------------------------------------------------------------
+   *  ถอน / แลก (Withdraw)
+   * ---------------------------------------------------------------------- */
+  function initWithdraw() {
+    wdMember = null;
+    $('wdMemberCode').value = ''; $('wdAmount').value = ''; $('wdQty').value = '1'; $('wdCashNote').value = '';
+    $('wdMemberCard').classList.add('d-none');
+    api('listRewards', [token], { silent: true }).then(function (rs) {
+      rewards = rs;
+      $('wdReward').innerHTML = rs.length ? rs.map(function (r) {
+        var cost = [];
+        if (r.costPoints) cost.push(num(r.costPoints) + ' แต้ม');
+        if (r.costAmount) cost.push(num(r.costAmount) + ' ฿');
+        var stockTxt = (r.stock >= 0) ? (' · เหลือ ' + r.stock) : '';
+        return '<option value="' + r.rewardId + '">' + esc(r.name) + ' (' + cost.join(' + ') + ')' + stockTxt + '</option>';
+      }).join('') : '<option value="">— ยังไม่มีของรางวัล —</option>';
+    }).catch(err);
+  }
+
+  function wdLoadMember() {
+    var code = $('wdMemberCode').value.trim();
+    if (!code) return;
+    api('getMember', [token, code]).then(function (m) {
+      wdMember = m;
+      $('wdMemberCard').classList.remove('d-none');
+      $('wdMemberCard').innerHTML = memberChipHtml(m);
+    }).catch(function (e) { wdMember = null; $('wdMemberCard').classList.add('d-none'); err(e); });
+  }
+
+  function wdCash() {
+    if (!wdMember) { toast('กรุณาเลือกสมาชิกก่อน', 'warning'); return; }
+    var amount = parseFloat($('wdAmount').value);
+    if (!isFinite(amount) || amount <= 0) { toast('จำนวนเงินต้องมากกว่า 0', 'warning'); return; }
+    api('createWithdrawal', [token, { memberCode: wdMember.memberCode, type: 'CASH', amount: amount, note: $('wdCashNote').value }])
+      .then(function (r) {
+        toast('ถอนเงิน ' + num(r.amount) + ' ฿ สำเร็จ (เหลือ ' + num(r.balanceAmount) + ' ฿)', 'success');
+        wdMember.balanceAmount = r.balanceAmount; wdMember.balancePoints = r.balancePoints;
+        $('wdMemberCard').innerHTML = memberChipHtml(wdMember);
+        $('wdAmount').value = '';
+      }).catch(err);
+  }
+
+  function wdRedeem() {
+    if (!wdMember) { toast('กรุณาเลือกสมาชิกก่อน', 'warning'); return; }
+    var rid = $('wdReward').value;
+    if (!rid) { toast('ยังไม่มีของรางวัลให้แลก', 'warning'); return; }
+    var qty = parseInt($('wdQty').value, 10) || 1;
+    api('createWithdrawal', [token, { memberCode: wdMember.memberCode, type: 'REWARD', rewardId: rid, qty: qty }])
+      .then(function (r) {
+        toast('แลก ' + esc(r.rewardName) + ' x' + r.qty + ' สำเร็จ', 'success');
+        wdMember.balanceAmount = r.balanceAmount; wdMember.balancePoints = r.balancePoints;
+        $('wdMemberCard').innerHTML = memberChipHtml(wdMember);
+        initWithdraw(); // โหลด stock ใหม่
+        wdLoadMember();
+      }).catch(err);
+  }
+
+  /* -------------------------------------------------------------------------
+   *  สมาชิก (Members)
+   * ---------------------------------------------------------------------- */
+  function loadMembers() {
+    api('listMembers', [token, $('memberSearch').value], { silent: true }).then(function (list) {
+      $('memberTableBody').innerHTML = list.length ? list.map(function (m) {
+        return '<tr><td class="fw-semibold">' + esc(m.memberCode) + '</td><td>' + esc(m.fullName) + '</td>' +
+          '<td>' + esc(m.classRoom || '-') + '</td>' +
+          '<td class="text-end text-success">' + num(m.balanceAmount) + '</td>' +
+          '<td class="text-end text-primary">' + num(m.balancePoints) + '</td>' +
+          '<td class="text-end"><button class="btn btn-sm btn-outline-secondary" onclick=\'App.openMemberModal(' + JSON.stringify(m) + ')\'><i class="bi bi-pencil"></i></button></td></tr>';
+      }).join('') : '<tr><td colspan="6" class="text-center text-muted py-3">ไม่พบสมาชิก</td></tr>';
+    }).catch(err);
+  }
+
+  function openMemberModal(m) {
+    $('mmMemberCode').value = m ? m.memberCode : '';
+    $('mmFullName').value = m ? m.fullName : '';
+    $('mmClassRoom').value = m ? (m.classRoom || '') : '';
+    $('mmPhone').value = m ? (m.phone || '') : '';
+    $('mmCode').value = m ? m.memberCode : '';
+    $('mmCode').disabled = !!m; // แก้ไขห้ามเปลี่ยนรหัส
+    // ซ่อนช่อง account ตอนแก้ไข (สร้าง account ตอนสมัครเท่านั้น ในเวอร์ชันนี้)
+    $('mmUsername').value = ''; $('mmPassword').value = '';
+    document.querySelector('#memberModal .modal-title').textContent = m ? 'แก้ไขสมาชิก' : 'สมัครสมาชิก';
+    new bootstrap.Modal('#memberModal').show();
+  }
+
+  function saveMember() {
+    var editing = !!$('mmMemberCode').value;
+    var data = {
+      fullName: $('mmFullName').value,
+      classRoom: $('mmClassRoom').value,
+      phone: $('mmPhone').value
+    };
+    var p;
+    if (editing) {
+      data.memberCode = $('mmMemberCode').value;
+      p = api('updateMember', [token, data]);
+    } else {
+      data.memberCode = $('mmCode').value;
+      data.username = $('mmUsername').value;
+      data.password = $('mmPassword').value;
+      p = api('createMember', [token, data]);
+    }
+    p.then(function (m) {
+      toast('บันทึกสมาชิก ' + esc(m.memberCode) + ' สำเร็จ', 'success');
+      bootstrap.Modal.getInstance('#memberModal').hide();
+      loadMembers();
+    }).catch(err);
+  }
+
+  /* -------------------------------------------------------------------------
+   *  ประเภทขยะ (Categories)
+   * ---------------------------------------------------------------------- */
+  function loadCategories() {
+    api('listCategories', [token, true], { silent: true }).then(function (list) {
+      $('categoryTableBody').innerHTML = list.length ? list.map(function (c) {
+        return '<tr><td>' + esc(c.name) + '</td>' +
+          '<td class="text-end">' + num(c.pricePerKg) + '</td>' +
+          '<td class="text-end">' + num(c.pointPerKg) + '</td>' +
+          '<td class="text-center">' + statusBadge(c.active) + '</td>' +
+          '<td class="text-end">' +
+            '<button class="btn btn-sm btn-outline-info me-1" title="ประวัติราคา" onclick="App.openPriceHistory(\'' + c.categoryId + '\',\'' + esc(c.name).replace(/'/g, '&#39;') + '\')"><i class="bi bi-clock-history"></i></button>' +
+            '<button class="btn btn-sm btn-outline-secondary me-1" onclick=\'App.openCategoryModal(' + JSON.stringify(c) + ')\'><i class="bi bi-pencil"></i></button>' +
+            '<button class="btn btn-sm btn-outline-' + (c.active ? 'danger' : 'success') + '" onclick="App.toggleCategory(\'' + c.categoryId + '\',' + (!c.active) + ')"><i class="bi bi-' + (c.active ? 'eye-slash' : 'eye') + '"></i></button>' +
+          '</td></tr>';
+      }).join('') : '<tr><td colspan="5" class="text-center text-muted py-3">ยังไม่มีประเภทขยะ</td></tr>';
+    }).catch(err);
+  }
+  function statusBadge(active) {
+    return active ? '<span class="badge bg-success">ใช้งาน</span>' : '<span class="badge bg-secondary">ปิด</span>';
+  }
+  function openCategoryModal(c) {
+    $('cmId').value = c ? c.categoryId : '';
+    $('cmName').value = c ? c.name : '';
+    $('cmPrice').value = c ? c.pricePerKg : '';
+    $('cmPoint').value = c ? c.pointPerKg : '';
+    new bootstrap.Modal('#categoryModal').show();
+  }
+  function saveCategory() {
+    api('saveCategory', [token, { categoryId: $('cmId').value, name: $('cmName').value, pricePerKg: $('cmPrice').value, pointPerKg: $('cmPoint').value }])
+      .then(function () { toast('บันทึกประเภทขยะสำเร็จ', 'success'); bootstrap.Modal.getInstance('#categoryModal').hide(); loadCategories(); })
+      .catch(err);
+  }
+  function toggleCategory(id, active) {
+    api('toggleCategory', [token, id, active]).then(loadCategories).catch(err);
+  }
+
+  /* -------------------------------------------------------------------------
+   *  ของรางวัล (Rewards)
+   * ---------------------------------------------------------------------- */
+  function loadRewards() {
+    api('listRewards', [token, true], { silent: true }).then(function (list) {
+      $('rewardTableBody').innerHTML = list.length ? list.map(function (r) {
+        return '<tr><td>' + esc(r.name) + '</td>' +
+          '<td class="text-end">' + num(r.costPoints) + '</td>' +
+          '<td class="text-end">' + num(r.costAmount) + '</td>' +
+          '<td class="text-end">' + (r.stock < 0 ? 'ไม่จำกัด' : num(r.stock)) + '</td>' +
+          '<td class="text-center">' + statusBadge(r.active) + '</td>' +
+          '<td class="text-end">' +
+            '<button class="btn btn-sm btn-outline-secondary me-1" onclick=\'App.openRewardModal(' + JSON.stringify(r) + ')\'><i class="bi bi-pencil"></i></button>' +
+            '<button class="btn btn-sm btn-outline-' + (r.active ? 'danger' : 'success') + '" onclick="App.toggleReward(\'' + r.rewardId + '\',' + (!r.active) + ')"><i class="bi bi-' + (r.active ? 'eye-slash' : 'eye') + '"></i></button>' +
+          '</td></tr>';
+      }).join('') : '<tr><td colspan="6" class="text-center text-muted py-3">ยังไม่มีของรางวัล</td></tr>';
+    }).catch(err);
+  }
+  function openRewardModal(r) {
+    $('rmId').value = r ? r.rewardId : '';
+    $('rmName').value = r ? r.name : '';
+    $('rmPoint').value = r ? r.costPoints : 0;
+    $('rmAmount').value = r ? r.costAmount : 0;
+    $('rmStock').value = r ? r.stock : -1;
+    new bootstrap.Modal('#rewardModal').show();
+  }
+  function saveReward() {
+    api('saveReward', [token, { rewardId: $('rmId').value, name: $('rmName').value, costPoints: $('rmPoint').value, costAmount: $('rmAmount').value, stock: $('rmStock').value }])
+      .then(function () { toast('บันทึกของรางวัลสำเร็จ', 'success'); bootstrap.Modal.getInstance('#rewardModal').hide(); loadRewards(); })
+      .catch(err);
+  }
+  function toggleReward(id, active) {
+    api('toggleReward', [token, id, active]).then(loadRewards).catch(err);
+  }
+
+  /* -------------------------------------------------------------------------
+   *  ผู้ใช้ระบบ (Users)
+   * ---------------------------------------------------------------------- */
+  function loadUsers() {
+    api('listUsers', [token], { silent: true }).then(function (list) {
+      $('userTableBody').innerHTML = list.map(function (u) {
+        return '<tr><td class="fw-semibold">' + esc(u.username) + '</td><td>' + esc(u.fullName) + '</td>' +
+          '<td class="text-center"><span class="badge bg-' + (u.role === 'ADMIN' ? 'danger' : 'info') + '">' + u.role + '</span></td>' +
+          '<td class="text-center">' + statusBadge(u.status === 'ACTIVE') + '</td>' +
+          '<td class="text-end"><button class="btn btn-sm btn-outline-secondary" onclick=\'App.openUserModal(' + JSON.stringify(u) + ')\'><i class="bi bi-pencil"></i></button></td></tr>';
+      }).join('');
+    }).catch(err);
+  }
+  function openUserModal(u) {
+    $('umId').value = u ? u.userId : '';
+    $('umUsername').value = u ? u.username : '';
+    $('umFullName').value = u ? u.fullName : '';
+    $('umRole').value = u ? u.role : 'STAFF';
+    $('umStatus').value = u ? u.status : 'ACTIVE';
+    $('umPassword').value = '';
+    $('umPwdHint').textContent = u ? '(เว้นว่าง=ไม่เปลี่ยน)' : '(ต้องกำหนด)';
+    new bootstrap.Modal('#userModal').show();
+  }
+  function saveUser() {
+    api('saveUser', [token, {
+      userId: $('umId').value, username: $('umUsername').value, fullName: $('umFullName').value,
+      role: $('umRole').value, status: $('umStatus').value, password: $('umPassword').value
+    }]).then(function () { toast('บันทึกผู้ใช้สำเร็จ', 'success'); bootstrap.Modal.getInstance('#userModal').hide(); loadUsers(); })
+      .catch(err);
+  }
+
+  /* -------------------------------------------------------------------------
+   *  บัญชีของฉัน (Member self-view)
+   * ---------------------------------------------------------------------- */
+  function loadMyAccount() {
+    api('getMemberHistory', [token, '']).then(function (h) {
+      $('myBalanceMoney').textContent = num(h.member.balanceAmount);
+      $('myBalancePoint').textContent = num(h.member.balancePoints);
+      $('myMemberCode').textContent = h.member.memberCode;
+      // สร้าง QR รหัสสมาชิก
+      $('myQrcode').innerHTML = '';
+      try { new QRCode($('myQrcode'), { text: h.member.memberCode, width: 140, height: 140 }); } catch (e) {}
+      // ประวัติรวมฝาก+ถอน
+      var rows = [];
+      h.deposits.forEach(function (d) {
+        rows.push({ kind:'DEPOSIT', memberName: d.memberName, detail:'ฝากขยะ ' + num(d.totalWeight) + ' กก.',
+          amount: d.totalAmount, points: d.totalPoints, createdAt: d.createdAt });
+      });
+      h.withdrawals.forEach(function (w) {
+        rows.push({ kind:'WITHDRAW', memberName: w.memberName,
+          detail: w.type === 'CASH' ? 'ถอนเงินสด' : ('แลก: ' + w.rewardName),
+          amount: w.amount, points: w.points, createdAt: w.createdAt });
+      });
+      rows.sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+      $('myHistory').innerHTML = renderTxList(rows);
+    }).catch(err);
+  }
+
+  /* -------------------------------------------------------------------------
+   *  เปลี่ยนรหัสผ่าน (ทุก role)
+   * ---------------------------------------------------------------------- */
+  function openPasswordModal() {
+    $('pwOld').value = ''; $('pwNew').value = ''; $('pwConfirm').value = '';
+    $('pwError').classList.add('d-none');
+    new bootstrap.Modal('#passwordModal').show();
+  }
+  function savePassword() {
+    var oldP = $('pwOld').value, newP = $('pwNew').value, confirmP = $('pwConfirm').value;
+    function showErr(m) { $('pwError').textContent = m; $('pwError').classList.remove('d-none'); }
+    if (!oldP || !newP) return showErr('กรุณากรอกรหัสผ่านเดิมและรหัสผ่านใหม่');
+    if (newP.length < 6) return showErr('รหัสผ่านใหม่ต้องยาวอย่างน้อย 6 ตัวอักษร');
+    if (newP !== confirmP) return showErr('รหัสผ่านใหม่และการยืนยันไม่ตรงกัน');
+    api('changeMyPassword', [token, oldP, newP]).then(function () {
+      toast('เปลี่ยนรหัสผ่านสำเร็จ', 'success');
+      bootstrap.Modal.getInstance('#passwordModal').hide();
+    }).catch(function (e) { showErr((e && e.message) || 'เปลี่ยนรหัสผ่านไม่สำเร็จ'); });
+  }
+
+  /* -------------------------------------------------------------------------
+   *  ประวัติราคา (Price history)
+   * ---------------------------------------------------------------------- */
+  function openPriceHistory(categoryId, categoryName) {
+    $('phCatName').textContent = categoryName || '';
+    $('phTableBody').innerHTML = '<tr><td colspan="4" class="text-center text-muted py-3">กำลังโหลด…</td></tr>';
+    new bootstrap.Modal('#priceHistoryModal').show();
+    api('listPriceHistory', [token, categoryId], { silent: true }).then(function (list) {
+      $('phTableBody').innerHTML = list.length ? list.map(function (h) {
+        return '<tr><td>' + fmtDateFull(h.changedAt) + '</td>' +
+          '<td class="text-end">' + num(h.pricePerKg) + '</td>' +
+          '<td class="text-end">' + num(h.pointPerKg) + '</td>' +
+          '<td>' + esc(h.changedByName || '-') + '</td></tr>';
+      }).join('') : '<tr><td colspan="4" class="text-center text-muted py-3">ยังไม่มีประวัติการปรับราคา</td></tr>';
+    }).catch(err);
+  }
+
+  /* -------------------------------------------------------------------------
+   *  สแกน QR / Barcode (html5-qrcode)
+   * ---------------------------------------------------------------------- */
+  function openScanner(targetInputId, onDone) {
+    var modal = new bootstrap.Modal('#scannerModal');
+    modal.show();
+    setTimeout(function () {
+      html5Qr = new Html5Qrcode('scannerBox');
+      html5Qr.start({ facingMode: 'environment' }, { fps: 10, qrbox: 220 },
+        function (decoded) {
+          $(targetInputId).value = decoded;
+          closeScanner();
+          modal.hide();
+          if (onDone) onDone();
+        }, function () {});
+    }, 300);
+  }
+  function closeScanner() {
+    if (html5Qr) { try { html5Qr.stop().then(function () { html5Qr.clear(); html5Qr = null; }); } catch (e) { html5Qr = null; } }
+  }
+
+  // เปิดเผย API สาธารณะ (ใช้ใน onclick ของ HTML)
+  return {
+    init: init, logout: logout,
+    loadReports: loadReports, reportQuick: reportQuick, exportCsv: exportCsv,
+    depLoadMember: depLoadMember, depAddItem: depAddItem, depRemoveItem: depRemoveItem, depSave: depSave,
+    printSlip: printSlip,
+    wdLoadMember: wdLoadMember, wdCash: wdCash, wdRedeem: wdRedeem,
+    loadMembers: loadMembers, openMemberModal: openMemberModal, saveMember: saveMember,
+    openCategoryModal: openCategoryModal, saveCategory: saveCategory, toggleCategory: toggleCategory,
+    openPriceHistory: openPriceHistory,
+    openRewardModal: openRewardModal, saveReward: saveReward, toggleReward: toggleReward,
+    openUserModal: openUserModal, saveUser: saveUser,
+    openPasswordModal: openPasswordModal, savePassword: savePassword,
+    openScanner: openScanner, closeScanner: closeScanner
+  };
+})();
+
+window.addEventListener('DOMContentLoaded', App.init);
+</script>
